@@ -1,0 +1,23 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Old versions of files the agent edited
+backups/
+
+# Test folder: keep only the sample file
+playground/*
+!playground/notes.txt
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Editors and system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,141 @@
+# Decisions
+
+Why the harness is built the way it is. New decisions go at the bottom. If one changes, mark the old one
+"Replaced by #N" and keep it, so the reasoning stays visible.
+
+## Stage 1
+
+### 1. Python, in one file
+**Partly replaced by #11:** still Python, now two files.
+
+- **Why:** you chose Python. One file means you can read the whole harness from top to bottom.
+- **Trade-off:** one file gets crowded as it grows.
+- **Why that's OK:** it is under 100 lines. Splitting now would mean guessing where the pieces belong.
+- **Change it when:** the tools arrive and the file becomes hard to navigate, probably Stage 3 or 4.
+
+### 2. No agent framework
+- **Why:** a framework such as LangChain hides the loop, and the loop is what you want to learn.
+- **Trade-off:** we write things a framework gives for free, such as retries and tool handling.
+- **Why that's OK:** writing those parts is the point of the project.
+
+### 3. Plain HTTP, not Google's SDK
+- **Why:** you see the exact JSON sent and received. Python's `urllib` does it with nothing to install.
+- **Trade-off:** the SDK handles thought signatures automatically. We must handle them (see #6). `urllib` is
+  also wordier than `httpx` or the SDK.
+- **Why that's OK:** it is one function, `call_model`. Swapping it later changes nothing else.
+
+### 4. The `generateContent` API, not the newer Interactions API
+- **Why:** we send the full history ourselves on every call, so you can see how agent memory works.
+- **Trade-off:** Google's function-calling guide now uses Interactions in its examples, so we will translate
+  some of them. Google may also favour the newer API over time.
+- **Why that's OK:** we found no deprecation notice for `generateContent` in the docs (checked 2026-12-26).
+- **Change it when:** Google deprecates it, or we need something only Interactions offers.
+
+### 5. Model: `gemini-3.8-flash`
+**Replaced by #18.**
+
+- **Why:** it is a stable model, it has a free tier, and Google calls it its most intelligent Flash model.
+- **Trade-off:** a Flash-Lite model may be cheaper, and a larger model may be more capable. Free-tier content is
+  used to improve Google's products.
+- **Why not `gemini-flash-latest`:** that name moves to new models over time, so behaviour could change
+  without any change in our code. A fixed name makes problems easier to trace.
+
+### 6. Store the model's reply exactly as received
+- **Why:** Gemini can attach a `thoughtSignature` to parts of a reply. The API has a specific failure for a
+  missing one (`MISSING_THOUGHT_SIGNATURE`), so we never edit a reply.
+- **Trade-off:** history holds data we don't use ourselves, in Gemini's own format. Changing provider would
+  need a conversion step.
+- **Why that's OK:** we have one provider. Converting for providers we don't use is wasted code.
+
+### 7. Save a turn only after it succeeds
+- **Why:** if a call fails, the unanswered message must not stay in history and confuse the next call.
+- **Trade-off:** you have to retype the message after an error, and a cut-off reply is thrown away.
+- **Why that's OK:** a clean history matters more than a retyped line. Stage 7 adds retries.
+
+### 8. The key comes from an environment variable
+**Partly replaced by #10:** the variable can now be filled from a `.env` file.
+
+- **Why:** a key written in code gets shared or committed by accident. It is sent in a header, not the URL,
+  because URLs often end up in logs.
+- **Trade-off:** you set it again in each new terminal.
+- **Why that's OK:** the alternative is a secret sitting in a project file, which Stage 2's file reader could
+  then send to the model.
+
+### 9. Tests fake the network
+- **Why:** they are free, fast, and give the same result every time.
+- **Trade-off:** they cannot tell us if Google changes its API, or if the answers are any good.
+- **Why that's OK:** you run the real thing by hand each stage, and Stage 8 adds evals for answer quality.
+
+### 10. The key is loaded from a `.env` file
+- **Why:** you asked for it, and you no longer have to set the key in every new terminal. The loader is a few
+  lines of our own code, so there is still nothing to install.
+- **Trade-off:** the key now sits in a plain text file in the project, the risk that #8 avoided. Our loader
+  also handles only simple `KEY=value` lines, unlike the `python-dotenv` package.
+- **Why that's OK:** `.gitignore` keeps `.env` out of git, and one key needs only one simple line.
+- **What it means for the tools:** they must refuse to open `.env`, or the agent could send your key to the model (see #13).
+- **If a variable is set in both places:** the terminal wins, so you can try another key without editing the file.
+
+## Stage 2
+
+### 11. Tools live in their own file, `tools.py`
+- **Why:** it holds every power the agent has, so you can check what it can do by reading one file.
+- **Trade-off:** two files to follow instead of one.
+- **Why that's OK:** `harness.py` needs only one function from it, `run_tool`, plus the list of tools.
+
+### 12. The agent can never delete (your strict rule)
+- **How the code enforces it:**
+  - There is no delete, move, rename or run-command tool, and a test fails if any tool is added.
+  - `create_file` cannot overwrite an existing file.
+  - `edit_file` refuses to leave a file empty, and saves the old version in `backups/` before every edit.
+- **Why in code, not only in the prompt:** a model can misread or ignore an instruction. It cannot use a tool
+  that does not exist. The prompt also states the rule, so the model explains it instead of trying.
+- **Trade-off:** an edit can still remove text *inside* a file. Without that, it could not fix a wrong line.
+  `backups/` also grows forever, and the agent cannot clean up its own mistakes.
+- **Why that's OK:** removed text is always in `backups/`, and you can delete files yourself.
+- **Watch out:** a future `run_command` tool would break this rule, because any command could delete.
+
+### 13. The agent works in one folder and cannot leave it
+- **Why:** a wrong path should not reach the rest of your computer. `safe_path` checks every path in one place,
+  after following `..` and links.
+- **Also blocked:** `.env` files (secrets), `.git` (files there can run code), and the harness's own folder
+  except `playground/`, so the agent cannot rewrite its own rules.
+- **Trade-off:** it cannot work on two folders at once, or help improve its own code.
+- **Why that's OK:** start it again in another folder. To work on the harness, copy the file into `playground/`.
+
+### 14. "Global" means it works on the folder you start it in
+- **Why:** you can use it in any project, while #13 still limits it to that project. Started from `d:\AI`, it uses
+  `playground/` instead.
+- **Trade-off:** starting it in a big folder, such as your home folder, gives it all of that folder.
+- **Why that's OK:** it prints the workspace at the start, and it still cannot delete.
+
+### 15. It does not ask before each change yet
+- **Why:** you did not ask for it, and Stage 4 covers it.
+- **Trade-off:** a wrong edit happens before you can stop it.
+- **Why that's OK for now:** every action is printed, and every edit has a backup.
+
+### 16. At most 20 model calls per message
+- **Why:** a confused model can ask for tools forever, which costs time and money.
+- **Trade-off:** a long task can be stopped too early.
+- **Why that's OK:** it is one number, `MAX_STEPS`.
+
+### 17. Failed tools are reported to the model, not raised as crashes
+- **Why:** the model can read "file not found" and try another name. That is a large part of what makes it an agent.
+- **Trade-off:** it can waste steps repeating a mistake. #16 limits that.
+
+### 18. Model: `gemini-3.5-flash-lite`
+- **Why:** you chose it after `gemini-3.8-flash` was overloaded on 2026-12-26 (timeouts and HTTP 503). The lite
+  model answered a short message in about a second that day, and handled our create, edit and delete-request test.
+- **Trade-off:** it is a less capable model, so expect more mistakes on harder tasks.
+- **Why that's OK:** fast replies suit learning, and an agent makes several calls per message. Edits have backups.
+- **Change it when:** it struggles with a task. It is one line, `MODEL` in `harness.py`.
+
+## Left out on purpose
+
+| Left out | Added in |
+|----------|----------|
+| Asking before each change | Stage 4 |
+| Reading files over 100 KB | When the agent needs it |
+| Saving chats to disk | Stage 5 |
+| Trimming long history | Stage 6 |
+| Retries | Stage 7 |
+| Streaming replies word by word | Stage 9, if wanted |
