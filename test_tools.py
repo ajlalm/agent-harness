@@ -13,18 +13,69 @@ class ToolsTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name).resolve()
-        self.workspace, self.backups = root / "work", root / "backups"
-        self.workspace.mkdir()
+        self.playground, self.backups = root / "playground", root / "backups"
+        self.playground.mkdir()
         self.addCleanup(os.chdir, os.getcwd())
-        os.chdir(self.workspace)
-        for target, value in (("tools.BACKUPS", self.backups), ("builtins.input", lambda question: "y")):
+        os.chdir(self.playground)  # so the tests can use short paths too
+        for target, value in (("tools.PLAYGROUND", self.playground), ("tools.BACKUPS", self.backups),
+                              ("builtins.input", lambda question: "y")):
             patcher = patch(target, value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def test_no_delete_tool_exists(self):
-        # If this fails you are adding a power. Check it cannot delete or overwrite anything, and asks first.
-        self.assertEqual(set(tools.FUNCTIONS), {"out_of_scope", "list_files", "read_file", "create_file", "edit_file"})
+    def test_only_the_known_tools_exist(self):
+        # If this fails you are adding a power. Check that it only reads, or stays in playground and asks first.
+        checks = {"check_memory", "check_cpu", "check_disk", "list_top_programs", "find_large_folders", "check_uptime"}
+        self.assertEqual(tools.CHECKS, checks)
+        self.assertEqual(set(tools.FUNCTIONS), checks | {"manage_files", "out_of_scope"})
+
+    def test_optional_parameters_are_not_required(self):
+        required = {d["name"]: d["parameters"]["required"] for d in tools.DECLARATIONS if "parameters" in d}
+        self.assertEqual(required, {"list_top_programs": ["sort_by"], "find_large_folders": ["path"],
+                                    "manage_files": ["action", "path"]})
+
+    def test_manage_files_does_all_five_actions(self):
+        tools.manage_files("create", "sub/a.txt", content="one two")
+        self.assertEqual(tools.manage_files("list", "."), ["sub/"])
+        tools.manage_files("update", "sub/a.txt", old_text="two", new_text="three")
+        self.assertEqual(tools.manage_files("read", "sub/a.txt"), "one three")
+        tools.manage_files("delete", "sub/a.txt")
+        self.assertEqual(tools.manage_files("list", "sub"), [])
+        with self.assertRaises(ValueError):
+            tools.manage_files("move", "sub")
+
+    def test_manage_files_blocks_outside_paths(self):
+        outside = self.playground.parent / "outside"
+        outside.mkdir()
+        (outside / "secret.txt").write_text("keep me")
+        paths = ["../outside/secret.txt", "sub/../../outside/secret.txt", str(outside / "secret.txt")]
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(outside), str(self.playground / "link"))  # a folder link, needs no admin
+            paths.append("link/secret.txt")
+        try:
+            os.symlink(outside / "secret.txt", self.playground / "symlink.txt")
+            paths.append("symlink.txt")
+        except OSError:
+            print("symlink not tested: Windows needs admin or developer mode to create one")
+        for path in paths:
+            for action in ("list", "read", "create", "update", "delete"):
+                with self.subTest(path=path, action=action), self.assertRaisesRegex(ValueError, "playground"):
+                    tools.manage_files(action, path, content="x", old_text="keep", new_text="x")
+        self.assertEqual((os.listdir(outside), (outside / "secret.txt").read_text()), (["secret.txt"], "keep me"))
+
+    def test_delete_asks_first_and_keeps_a_copy(self):
+        Path("a.txt").write_text("old")
+        with patch("builtins.input", return_value="n"), self.assertRaisesRegex(ValueError, "said no"):
+            tools.manage_files("delete", "a.txt")
+        self.assertTrue(Path("a.txt").exists())
+        tools.manage_files("delete", "a.txt")
+        self.assertFalse(Path("a.txt").exists())
+        self.assertEqual([f.read_text() for f in self.backups.glob("*a.txt")], ["old"])
+        Path("folder").mkdir()
+        for path in ("folder", ".", "missing.txt"):
+            with self.subTest(path), self.assertRaises(ValueError):
+                tools.manage_files("delete", path)
 
     def test_create_read_list(self):
         tools.create_file("src/a.txt", "héllo\n")
@@ -68,7 +119,7 @@ class ToolsTest(unittest.TestCase):
         self.assertEqual(Path("a.txt").read_bytes(), b"1\r\n2\r\nthree\r\n")
         name, source = (self.backups / "log.txt").read_text(encoding="utf-8").rstrip("\n").split("\t")
         self.assertEqual((self.backups / name).read_bytes(), b"one\r\ntwo\r\nthree\r\n")
-        self.assertEqual(source, str(self.workspace / "a.txt"))
+        self.assertEqual(source, str(self.playground / "a.txt"))
 
     def test_bad_edits_change_nothing(self):
         Path("a.txt").write_text("x x")
@@ -82,12 +133,15 @@ class ToolsTest(unittest.TestCase):
         self.backups.write_text("a file is in the way")
         with self.assertRaises(OSError):
             tools.edit_file("a.txt", "old", "new")
+        with self.assertRaises(OSError):
+            tools.delete_file("a.txt")
         self.assertEqual(Path("a.txt").read_text(), "old")
 
     def test_wrong_values_from_the_model_do_not_crash(self):
-        for args in (None, {}, {"path": 5, "content": "x"}, {"path": "a.json", "content": {"a": 1}}, {"x": 1}):
+        create = {"action": "create"}
+        for args in (None, {}, [1], {**create, "path": 5}, {**create, "path": "a.json", "content": {"a": 1}}, {"x": 1}):
             with self.subTest(args):
-                result = tools.run_tool({"name": "create_file", "args": args})
+                result = tools.run_tool({"name": "manage_files", "args": args})
                 self.assertIn("error", result["functionResponse"]["response"])
         self.assertEqual(os.listdir(), [])
 
@@ -101,7 +155,7 @@ class ToolsTest(unittest.TestCase):
 
     def test_forbidden_paths(self):
         Path(".env").write_text("KEY=secret")
-        forbidden = ["../x", "sub/../../x", str(self.workspace / "x"), "/x", "//server/share/x", "a.txt:hidden",
+        forbidden = ["../x", "sub/../../x", str(self.playground / "x"), "/x", "//server/share/x", "a.txt:hidden",
                      ".env", ".ENV", "sub/.env.local", "prod.env", "prod.env.txt", ".git/hooks/pre-commit",
                      ".ssh/config", ".vscode/tasks.json", "keys/id_rsa", "server.PEM", "credentials.json"]
         if os.name == "nt":
@@ -113,12 +167,10 @@ class ToolsTest(unittest.TestCase):
             with self.subTest(path):
                 tools.safe_path(path)
 
-    def test_own_files_are_off_limits_except_playground(self):
-        os.chdir(tools.HOME)
-        for path in ("tools.py", "json.py", "backups/x", ".env"):
-            with self.subTest(path), self.assertRaises(ValueError):
-                tools.safe_path(path)
-        self.assertEqual(tools.safe_path("playground/x"), tools.PLAYGROUND / "x")
+    def test_a_failing_check_does_not_crash(self):
+        with patch("psutil.virtual_memory", side_effect=RuntimeError("no counter")):
+            result = tools.run_tool({"name": "check_memory"})
+        self.assertEqual(result["functionResponse"]["response"], {"error": "no counter"})
 
 
 if __name__ == "__main__":
