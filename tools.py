@@ -1,13 +1,17 @@
-"""Everything the agent can do. Nothing here deletes, you approve every change, and edits save the old version."""
+"""Everything the agent can do. Files change only inside playground/, only if you agree, and never without a backup."""
+import json
 from datetime import datetime
 from pathlib import Path
+
+import detective
 
 HOME = Path(__file__).resolve().parent
 PLAYGROUND = HOME / "playground"
 BACKUPS = HOME / "backups"
-MAX_READ_BYTES = 100_000
-MAX_NAMES = 500
+MAX_READ_BYTES = 20_000
+MAX_NAMES = 100
 MAX_PREVIEW_LINES = 40
+MAX_SHOWN = 300
 KEY_FILES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"}
 KEY_SUFFIXES = {".pem", ".key", ".pfx", ".p12"}
 
@@ -45,22 +49,29 @@ def is_private(name):
 
 
 def safe_path(path):
-    """Turn a path from the model into a real one. Raise ValueError if the agent may not touch it."""
+    """Turn a path from the model into a real one inside playground/. Raise ValueError for anything else."""
     # Checked before resolve(), which would contact another computer for a path like //server/share.
     if Path(path).anchor or ":" in path:
-        raise ValueError("Use a path relative to the workspace folder.")
+        raise ValueError("Use a path relative to the playground folder.")
     if Path(path).is_reserved():  # Windows names such as NUL, where written text silently disappears
         raise ValueError("That is a special Windows name, not a file.")
-    workspace = Path.cwd().resolve()
-    full = (workspace / path).resolve()
-    if not full.is_relative_to(workspace):
-        raise ValueError("That path is outside the workspace folder.")
-    if any(is_private(part) for part in full.relative_to(workspace).parts):
+    playground = PLAYGROUND.resolve()
+    full = (playground / path).resolve()  # follows .. and links, so the check below sees the real place
+    if not full.is_relative_to(playground):
+        raise ValueError("That path is outside the playground folder.")
+    if any(is_private(part) for part in full.relative_to(playground).parts):
         raise ValueError("Hidden files and files that may hold secrets are off limits.")
-    # Otherwise the agent could rewrite its own rules.
-    if full.is_relative_to(HOME) and not full.is_relative_to(PLAYGROUND):
-        raise ValueError("The harness's own files are off limits.")
     return full
+
+
+def save_backup(file, data):
+    """Keep a copy of a file before it changes. log.txt says where each copy came from."""
+    BACKUPS.mkdir(exist_ok=True)
+    backup = BACKUPS / f"{datetime.now():%Y%m%d-%H%M%S-%f}-{file.name}"
+    with backup.open("xb") as output:
+        output.write(data)
+    with (BACKUPS / "log.txt").open("a", encoding="utf-8") as log:
+        log.write(f"{backup.name}\t{file}\n")
 
 
 def out_of_scope():
@@ -90,7 +101,7 @@ def create_file(path, content):
     file = safe_path(path)
     data = content.encode()
     if file.exists():
-        raise ValueError("That file already exists. Use edit_file to change it.")
+        raise ValueError("That file already exists. Use the update action to change it.")
     approve(f"Create {path!r}?", content)
     file.parent.mkdir(parents=True, exist_ok=True)
     with file.open("xb") as output:  # "x" fails if the file exists, so this can never overwrite
@@ -109,36 +120,67 @@ def edit_file(path, old_text, new_text):
         raise ValueError(f"old_text must appear exactly once, but appears {text.count(old_text)} times.")
     edited = text.replace(old_text, new_text)
     if not edited.strip():
-        raise ValueError("Emptying a file counts as deleting it, which is not allowed.")
+        raise ValueError("That would empty the file. Use the delete action instead.")
     data = edited.encode()
     removed = "\n".join("- " + line for line in old_text.splitlines())
     added = "\n".join("+ " + line for line in new_text.splitlines())
     approve(f"Edit {path!r}?", f"{removed}\n{added}")
     if file.read_bytes() != original:  # otherwise your own change would be lost, and not be in the backup
         raise ValueError("The file changed while waiting for approval. Read it again.")
-    BACKUPS.mkdir(exist_ok=True)
-    backup = BACKUPS / f"{datetime.now():%Y%m%d-%H%M%S-%f}-{file.name}"
-    with backup.open("xb") as output:
-        output.write(original)
-    with (BACKUPS / "log.txt").open("a", encoding="utf-8") as log:  # says where each backup came from
-        log.write(f"{backup.name}\t{file}\n")
+    save_backup(file, original)
     file.write_bytes(data)
-    return "Edited."
+    return "Updated."
+
+
+def delete_file(path):
+    """Delete one file, after the user agrees and a copy is saved."""
+    file = safe_path(path)
+    if not file.is_file():
+        raise ValueError("Only an existing file can be deleted, not a folder.")
+    original = file.read_bytes()
+    approve(f"DELETE {path!r}?", f"{len(original)} bytes. A copy will be kept in backups/.")
+    if file.read_bytes() != original:
+        raise ValueError("The file changed while waiting for approval. Ask again.")
+    save_backup(file, original)
+    file.unlink()
+    return "Deleted."
+
+
+def manage_files(action, path, content="", old_text="", new_text=""):
+    """Work with text files inside the playground folder only. Read a file before you update it.
+    The harness asks the user before every create, update and delete, so do not ask yourself."""
+    if action == "list":
+        return list_files(path)
+    if action == "read":
+        return read_file(path)
+    if action == "create":
+        return create_file(path, content)
+    if action == "update":
+        return edit_file(path, old_text, new_text)
+    if action == "delete":
+        return delete_file(path)
+    raise ValueError("action must be list, read, create, update or delete.")
 
 
 # Each tool with its parameters. The model reads these texts and the docstrings to decide what to call.
 TOOLS = {
     out_of_scope: {},
-    list_files: {"path": "Folder, relative to the workspace. Use . for the workspace itself."},
-    read_file: {"path": "File, relative to the workspace."},
-    create_file: {"path": "New file, relative to the workspace.", "content": "Full text of the file."},
-    edit_file: {
-        "path": "File, relative to the workspace.",
-        "old_text": "Exact text to replace, with enough around it to be unique.",
-        "new_text": "Text to put in its place.",
+    detective.check_memory: {},
+    detective.check_cpu: {},
+    detective.check_disk: {},
+    detective.list_top_programs: {"sort_by": "ram or cpu."},
+    detective.find_large_folders: {"path": r"Full path of a folder, such as C:\ or C:\Users. Use ~ for the user's own folder."},
+    detective.check_uptime: {},
+    manage_files: {
+        "action": "list, read, create, update or delete.",
+        "path": "File or folder, relative to playground. Use . for playground itself.",
+        "content": "Only for create: full text of the new file.",
+        "old_text": "Only for update: exact text to replace, with enough around it to be unique.",
+        "new_text": "Only for update: text to put in its place.",
     },
 }
 FUNCTIONS = {function.__name__: function for function in TOOLS}
+CHECKS = {name for name, function in FUNCTIONS.items() if function.__module__ == "detective"}
 DECLARATIONS = [
     {
         "name": function.__name__,
@@ -146,25 +188,33 @@ DECLARATIONS = [
         **({"parameters": {
             "type": "OBJECT",
             "properties": {name: {"type": "STRING", "description": text} for name, text in parameters.items()},
-            "required": list(parameters),
+            # A parameter with a default value in the function is optional.
+            "required": list(parameters)[: len(parameters) - len(function.__defaults__ or ())],
         }} if parameters else {}),
     }
     for function, parameters in TOOLS.items()
 ]
 
 
+def respond(call, result):
+    """Wrap a result as the functionResponse part that answers this call."""
+    response = {"name": call["name"], "response": result}
+    if "id" in call:
+        response["id"] = call["id"]
+    return {"functionResponse": response}
+
+
 def run_tool(call):
     """Run one functionCall from the model. Return the functionResponse part to send back."""
     name, args = call["name"], call.get("args") or {}
-    print(f"  tool> {printable(name)} {args.get('path', '')!r}")
+    print(f"  tool> {printable(name)} {printable(json.dumps(args, ensure_ascii=False))[:MAX_SHOWN]}")
     try:
         if name not in FUNCTIONS:
             raise ValueError(f"There is no tool named {name}.")
         result = {"result": FUNCTIONS[name](**args)}
-    except (OSError, ValueError, TypeError, AttributeError) as error:  # the model reads it and can try again
+        if name in CHECKS:
+            print(f"  clue> {printable(json.dumps(result['result'], ensure_ascii=False))[:MAX_SHOWN]}")
+    except Exception as error:  # no tool may crash the chat: the model reads the error and can try again
         print(f"  refused or failed> {printable(str(error))}")
         result = {"error": str(error)}
-    response = {"name": name, "response": result}
-    if "id" in call:
-        response["id"] = call["id"]
-    return {"functionResponse": response}
+    return respond(call, result)

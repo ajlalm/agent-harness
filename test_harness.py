@@ -57,9 +57,30 @@ class HarnessTest(unittest.TestCase):
             reply, _ = harness.run_turn(history, "What is the capital of France?")
             self.assertEqual((reply, history), (harness.REFUSAL, []))
 
-    def test_partly_out_of_scope_still_does_the_rest(self, urlopen):
-        urlopen.side_effect = [answer(call("no_such_tool"), call("out_of_scope")), answer(text("Did one part"))]
-        self.assertEqual(harness.run_turn([], "two things")[0], "Did one part")
+    def test_only_one_tool_runs_per_step(self, urlopen):
+        urlopen.side_effect = [answer(call("check_memory"), call("check_cpu")), answer(text("done"))]
+        ran = []
+        with patch("harness.run_tool", side_effect=lambda c: ran.append(c["name"]) or harness.respond(c, {"result": 1})):
+            harness.run_turn([], "slow")
+        self.assertEqual(ran, ["check_memory"])
+        results = [part["functionResponse"] for part in sent(urlopen)["contents"][2]["parts"]]
+        self.assertEqual([r["name"] for r in results], ["check_memory", "check_cpu"])  # every call gets an answer
+        self.assertIn("error", results[1]["response"])
+
+    def test_after_ten_steps_the_model_must_answer(self, urlopen):
+        urlopen.side_effect = [answer(call("no_such_tool")) for _ in range(10)] + [answer(text("weak evidence"))]
+        self.assertEqual(harness.run_turn([], "slow")[0], "weak evidence")
+        modes = [sent(urlopen, i)["toolConfig"]["functionCallingConfig"]["mode"] for i in range(11)]
+        self.assertEqual(modes, ["ANY"] + ["AUTO"] * 9 + ["NONE"])
+
+    def test_report_is_saved_only_after_an_investigation(self, urlopen):
+        with tempfile.TemporaryDirectory() as folder, patch("harness.REPORTS", Path(folder) / "reports"):
+            files_only = [{"role": "user", "parts": [harness.respond({"name": "manage_files"}, {"result": []})]}]
+            self.assertIsNone(harness.save_report("list files", files_only, "none"))
+            clue = [{"role": "user", "parts": [harness.respond({"name": "check_memory"}, {"result": {"free_gb": 1.5}})]}]
+            report = harness.save_report("Why slow?", clue, "Likely cause: low RAM").read_text(encoding="utf-8")
+        for expected in ("Why slow?", "Likely cause: low RAM", "check_memory", '"free_gb": 1.5'):
+            self.assertIn(expected, report)
 
     def test_failed_turn_leaves_history_unchanged(self, urlopen):
         blocked = io.BytesIO(json.dumps({"promptFeedback": {"blockReason": "SAFETY"}}).encode())
@@ -102,11 +123,10 @@ class HarnessTest(unittest.TestCase):
         history = []
         with self.assertRaisesRegex(RuntimeError, "Stopped after"):
             harness.run_turn(history, "hello")
-        self.assertEqual((urlopen.call_count, history), (harness.MAX_STEPS, []))
+        self.assertEqual((urlopen.call_count, history), (harness.MAX_STEPS + 1, []))
 
     def test_ctrl_c_cancels_the_reply_but_not_the_chat(self, urlopen):
         urlopen.side_effect = KeyboardInterrupt
-        self.addCleanup(os.chdir, os.getcwd())
         with patch("builtins.input", side_effect=["hello", "exit"]) as typed, patch("sys.argv", ["harness.py"]):
             harness.main()
         self.assertEqual(typed.call_count, 2)

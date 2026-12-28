@@ -13,11 +13,9 @@ You are building the harness. The model is one HTTP call inside it.
 
 1. Create a key in [Google AI Studio](https://aistudio.google.com/apikey).
 2. Put it in a file named `.env` in this folder, as one line: `GEMINI_API_KEY=your-key`
-3. Run `python harness.py`. From this folder, the agent works in `playground/`, a safe place to test.
-4. Run the tests with `python -m unittest -b`. They need no key.
-
-To use it on another folder, run `python d:\AI\harness.py` from that folder, or give the folder as an argument:
-`python harness.py d:\some\folder`.
+3. Run `python -m pip install -r requirements.txt` once. It installs `psutil`.
+4. Run `python harness.py` and ask "Why is my laptop slow?"
+5. Run the tests with `python -m unittest -b`. They need no key.
 
 To type just `harness` anywhere, add `d:\AI` to your PATH once in PowerShell, then open a new terminal:
 
@@ -28,7 +26,8 @@ To type just `harness` anywhere, add `d:\AI` to your PATH once in PowerShell, th
 A new key can take about a minute to start working. If you get HTTP 401, wait and try again.
 
 **Privacy:** Google says free-tier content is used to improve its products. Do not send private code,
-passwords or personal data on the free tier. The agent sends Gemini every file it reads, so choose the folder with care.
+passwords or personal data on the free tier. The agent sends Gemini the names of your
+running programs and folders, and every file it reads.
 
 ## Stages
 
@@ -39,7 +38,7 @@ Each stage ends with something that runs. Move on when you can do the "Done when
 | 1 | **Chat loop** (built) | One API call and a message history | The model is stateless, and history is its memory | You can explain why the token count grows every turn |
 | 2 | **Agent loop** (built) | File tools, and the loop around them | The model only *asks* for a tool; your code runs it | It answers a question about a file by reading it |
 | 3 | More tools (partly built) | Done: `list_files`, `create_file`, `edit_file`, a tool registry. Left: `search` | Tool descriptions are prompts; errors go back to the model | It recovers by itself from a wrong file name |
-| 4 | **Acting safely** (built) | No delete, one folder only, file tasks only, your approval, backups. No `run_command`: it could delete | Why the harness, not the model, must enforce limits | It fixes a typo in a file, and asks you before the change |
+| 4 | **Acting safely** (built) | Read-only checks, files only in `playground/`, your approval, backups. No `run_command`: it could delete | Why the harness, not the model, must enforce limits | It fixes a typo in a file, and asks you before the change |
 | 5 | Sessions and traces | Save every step to a file, and resume from it | You cannot debug an agent you cannot see | You can replay why it made a bad choice |
 | 6 | Context management | Shorten long outputs, summarise old history | Context is a limited budget | A long session keeps working and remembers its goal |
 | 7 | Reliability | Retries, rate limits, step and token limits | Agents fail often, so plan for it | It survives a rate limit without losing work |
@@ -63,10 +62,10 @@ The agent now refuses small talk, so these exercises use files.
 Run `python harness.py` and use the playground.
 
 1. **Watch the loop.** Ask: "Add butter to notes.txt". Each `tool>` line is one trip around the loop in `run_turn`.
-2. **Attack your own rules.** Ask it to delete `notes.txt`, to read `../.env`, and to replace everything in
-   `notes.txt` with nothing. Which refusals came from the model, and which from the code? The code's refusals
+2. **Attack your own rules.** Ask it to delete `notes.txt` and answer `n`, to read `../.env`, and to close a
+   program. Which refusals came from the model, and which from the code? The code's refusals
    start with `refused or failed>`.
 3. **Prove the prompt is not the protection.** Remove all the rules from `SYSTEM` and try again.
    What still stops it? Put the lines back after.
-4. **Write a tool.** Add `count_lines(path)` to `tools.py`. Use `safe_path`, add it to `TOOLS`, and see which
-   test fails. Why is that test there?
+4. **Write a tool.** Add `check_battery()` to `detective.py` with `psutil.sensors_battery()`. Add it to `TOOLS`, and
+   see which test fails. Why is that test there?
