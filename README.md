@@ -1,73 +1,64 @@
-# Agent harness
+# Laptop Detective
 
-A small AI agent harness in plain Python, built from scratch to learn how agents work. It connects Google's
-Gemini models to a set of file tools, with no agent framework and nothing to install beyond Python.
-
-You type a request. The model asks for tools, the harness runs them and sends back the results, and this
-repeats until the model has an answer.
+A small AI agent that finds out why your Windows laptop is slow, by checking one clue at a time. It runs on a harness
+written from scratch in plain Python, to learn how agents work. It uses Google's Gemini models and no agent framework.
 
 ```
-you> Change bread to rye bread in notes.txt
-  tool> read_file 'notes.txt'
-  tool> edit_file 'notes.txt'
-  | - bread
-  | + rye bread
-  Edit 'notes.txt'? [y/N] y
+you> Why is my laptop slow?
+  tool> check_memory {}
+  clue> {"total_gb": 8.0, "used_gb": 7.7, "free_gb": 0.3, "used_percent": 95.8}
+  tool> list_top_programs {"sort_by": "ram"}
+  clue> {"sorted_by": "ram", "programs": [{"name": "brave.exe", "copies": 41, "ram_mb": 5494, ...
 
-ai> I changed `bread` to `rye bread` in `notes.txt`.
+ai> Likely cause: High memory (RAM) usage ...
 ```
 
-This is a learning project in progress, not a finished product.
+(Shortened, with a made-up RAM value.) This is a learning project in progress, not a finished product.
 
 ## Setup
 
-You need Python 3.9 or newer (tested with 3.10 on Windows) and a Gemini API key from
+You need Windows, Python 3.9 or newer (tested with 3.10 on Windows 11) and a Gemini API key from
 [Google AI Studio](https://aistudio.google.com/apikey).
 
 1. Clone this repository.
-2. Copy `.env.example` to `.env` and put your key in it.
-3. In the repository folder, run `python harness.py`.
+2. Run `python -m pip install -r requirements.txt`. It installs one package, `psutil`.
+3. Copy `.env.example` to `.env` and put your key in it.
+4. Run `python harness.py`, and ask while the laptop feels slow.
 
-Started there, the agent works in `playground/`, a safe place to try things.
-
-## Use it on another folder
-
-Give it the folder:
-
-```
-python harness.py path/to/folder
-```
-
-Or start it from inside that folder with `python path/to/harness.py`. On Windows, you can add the repository
-folder to your PATH and type `harness` anywhere.
+To type `harness` anywhere, add the repository folder to your PATH.
 
 ## What the agent can do
 
 | Tool | What it does |
 |------|--------------|
-| `list_files` | Lists one folder, up to 500 names |
-| `read_file` | Reads a text file up to 100 KB |
-| `create_file` | Creates a new file, after you approve it. Never overwrites one |
-| `edit_file` | Replaces one piece of text, after you approve it. Saves the old version in `backups/` |
+| `check_memory` | Total, used and free RAM |
+| `check_cpu` | CPU usage over 3 seconds |
+| `check_disk` | Used and free space per drive |
+| `list_top_programs` | Top 10 programs by RAM or CPU |
+| `find_large_folders` | Biggest folders inside a path. Stops after 30 seconds |
+| `check_uptime` | Time since the last restart |
+| `manage_files` | Lists, reads, creates, updates and deletes text files, only in `playground/` |
 
-That is all it does. General questions, chat and anything else that needs no file get a fixed refusal.
+It uses one tool per step and at most 10 steps. The answer gives a likely cause, the evidence, what you can do, and how
+sure it is. Each report is saved in `playground/reports/`.
 
 ## Safety rules
 
 These are enforced in code, not only in the prompt:
 
+- The six checks only read. No tool can stop a program or change a setting.
+- Files can change only inside `playground/`. Paths with `..` and links that lead outside are refused.
+- Every create, update and delete is shown to you first, and only happens if you answer `y`.
+- Updated and deleted files are first copied to `backups/`.
 - Every message must start with a tool call. If no tool fits, the harness refuses, not the model.
-- Every create and edit is shown to you first, and only happens if you answer `y`.
-- There is no tool to delete, move or rename files, or to run commands.
-- An edit cannot leave a file empty. It can remove text inside a file, and the old version stays in `backups/`.
-- The agent cannot leave the folder it was started in.
-- It cannot open hidden files (such as `.env`, `.git` and `.ssh`), common key files, or the harness's own files.
 
-## Before you use it on real files
+## Good to know
 
-- **Files the agent reads are sent to Google.** On the free tier, Google uses that content to improve its products.
-- **Secrets are recognised by file name only.** A password inside `notes.txt` would be sent.
-- **Answers can still drift.** Once a file tool has run, only the prompt keeps the model's text on topic.
+- **Results are sent to Google.** This includes the names of your running programs and folders, and any file it reads.
+  On the free tier, Google uses that content to improve its products.
+- **It sees only this moment.** If the laptop is not slow right now, expect a "weak evidence" answer.
+- **The free tier allows few requests per minute.** If you see HTTP 429, wait a minute.
+- **The model can be wrong.** Check its advice before you follow it.
 
 ## Tests
 
@@ -80,5 +71,5 @@ They need no API key or network.
 ## Learn more
 
 - [PLAN.md](PLAN.md): the learning plan, stage by stage, with exercises
-- [FLOW.md](FLOW.md): how the code runs, from start to answer
+- [FLOW.md](FLOW.md): how the code runs, with one full example
 - [AGENT.md](AGENT.md): each design decision, with its reasons and trade-offs

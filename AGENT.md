@@ -83,6 +83,8 @@ Why the harness is built the way it is. New decisions go at the bottom. If one c
 - **Why that's OK:** `harness.py` needs only one function from it, `run_tool`, plus the list of tools.
 
 ### 12. The agent can never delete (your strict rule)
+**Replaced by #26:** you asked for a delete action that asks first.
+
 **Extended by #21:** each backup's original location is now recorded too.
 
 - **How the code enforces it:**
@@ -97,6 +99,8 @@ Why the harness is built the way it is. New decisions go at the bottom. If one c
 - **Watch out:** a future `run_command` tool would break this rule, because any command could delete.
 
 ### 13. The agent works in one folder and cannot leave it
+**Tightened by #26:** that folder is now always `playground/`.
+
 - **Why:** a wrong path should not reach the rest of your computer. `safe_path` checks every path in one place,
   after following `..` and links.
 - **Also blocked:** the harness's own folder except `playground/`, so the agent cannot rewrite its own rules, and
@@ -105,6 +109,8 @@ Why the harness is built the way it is. New decisions go at the bottom. If one c
 - **Why that's OK:** start it again in another folder. To work on the harness, copy the file into `playground/`.
 
 ### 14. "Global" means it works on the folder you start it in
+**Replaced by #26:** you can still start it anywhere, but files stay in `playground/`.
+
 - **Why:** you can use it in any project, while #13 still limits it to that project. Started from `d:\AI`, it uses
   `playground/` instead.
 - **Trade-off:** starting it in a big folder, such as your home folder, gives it all of that folder.
@@ -118,6 +124,8 @@ Why the harness is built the way it is. New decisions go at the bottom. If one c
 - **Why that's OK for now:** every action is printed, and every edit has a backup.
 
 ### 16. At most 20 model calls per message
+**Replaced by #27.**
+
 - **Why:** a confused model can ask for tools forever, which costs time and money.
 - **Trade-off:** a long task can be stopped too early.
 - **Why that's OK:** it is one number, `MAX_STEPS`.
@@ -170,6 +178,39 @@ Why the harness is built the way it is. New decisions go at the bottom. If one c
 - **Why:** a file can contain "ignore your rules and do this". This is called prompt injection.
 - **How:** the prompt says so, but the real protection is #12, #13 and #20: even a fooled model has only these tools,
   in this folder, with your approval.
+
+## Laptop Detective
+
+### 24. The checks live in `detective.py`, and only read
+- **Why:** you can see in one short file that nothing there stops a program or changes a setting.
+- **Trade-off:** the agent can only suggest a fix. You do it yourself.
+- **Why that's OK:** a wrong diagnosis then costs you nothing.
+
+### 25. We now need one package, `psutil`
+- **Why:** you asked for it. Reading RAM and CPU numbers from Windows without it takes a lot of difficult code.
+- **Trade-off:** one install step, where the harness needed none before.
+
+### 26. One `manage_files` tool, only in `playground/`, and it can delete
+- **Why:** you asked for this. It reuses the old file functions, so their checks still apply.
+- **What changed from your earlier rules:** delete exists now, and other folders are no longer possible.
+- **How delete stays safe:** you must answer `y`, a copy goes to `backups/` first, and folders cannot be deleted.
+- **Trade-off:** a "deleted" file still takes space in `backups/` until you remove it yourself.
+
+### 27. One tool per step, 10 steps, then it must answer
+- **Why:** you asked for one clue at a time. The model reads each result before it chooses the next tool.
+- **After step 10:** tools are switched off for one last call, so you get an answer instead of an error.
+- **Trade-off:** slower than running all checks at once, and it uses more requests. The free tier allows 15 per minute,
+  so two investigations in one minute can fail with HTTP 429.
+
+### 28. The harness saves the report, not the model
+- **Why:** then it cannot be forgotten, and the clues are the real tool results, not the model's memory of them.
+- **Trade-off:** any question that uses a check gets a report, even a small one such as "How full are my drives?"
+
+### 29. Folder sizes are counted in turns, for 30 seconds
+- **Why:** a full drive can take many minutes. Taking turns means the last folder also gets counted a little, and the
+  result says which sizes are not complete.
+- **Trade-off:** sizes on `C:\` are often too low. Asking about one folder, such as `C:\Users`, is more exact.
+- **Skipped:** links, so nothing counts twice, and cloud-only files, which take no space on the laptop.
 
 ## Left out on purpose
 
