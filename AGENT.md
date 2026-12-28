@@ -83,6 +83,8 @@ Why the harness is built the way it is. New decisions go at the bottom. If one c
 - **Why that's OK:** `harness.py` needs only one function from it, `run_tool`, plus the list of tools.
 
 ### 12. The agent can never delete (your strict rule)
+**Extended by #21:** each backup's original location is now recorded too.
+
 - **How the code enforces it:**
   - There is no delete, move, rename or run-command tool, and a test fails if any tool is added.
   - `create_file` cannot overwrite an existing file.
@@ -97,8 +99,8 @@ Why the harness is built the way it is. New decisions go at the bottom. If one c
 ### 13. The agent works in one folder and cannot leave it
 - **Why:** a wrong path should not reach the rest of your computer. `safe_path` checks every path in one place,
   after following `..` and links.
-- **Also blocked:** `.env` files (secrets), `.git` (files there can run code), and the harness's own folder
-  except `playground/`, so the agent cannot rewrite its own rules.
+- **Also blocked:** the harness's own folder except `playground/`, so the agent cannot rewrite its own rules, and
+  private files (see #22).
 - **Trade-off:** it cannot work on two folders at once, or help improve its own code.
 - **Why that's OK:** start it again in another folder. To work on the harness, copy the file into `playground/`.
 
@@ -109,6 +111,8 @@ Why the harness is built the way it is. New decisions go at the bottom. If one c
 - **Why that's OK:** it prints the workspace at the start, and it still cannot delete.
 
 ### 15. It does not ask before each change yet
+**Replaced by #20.**
+
 - **Why:** you did not ask for it, and Stage 4 covers it.
 - **Trade-off:** a wrong edit happens before you can stop it.
 - **Why that's OK for now:** every action is printed, and every edit has a backup.
@@ -129,11 +133,48 @@ Why the harness is built the way it is. New decisions go at the bottom. If one c
 - **Why that's OK:** fast replies suit learning, and an agent makes several calls per message. Edits have backups.
 - **Change it when:** it struggles with a task. It is one line, `MODEL` in `harness.py`.
 
+## Guard rails
+
+### 19. The agent does only what its tools can do (your rule)
+- **How the code enforces it:**
+  - The first step of every message must be a tool call. Gemini supports this directly (mode `ANY`).
+  - If no tool fits, the model calls `out_of_scope`. The harness then prints a fixed refusal, so the model's own
+    words never reach you. The same happens if the model skips the tool call.
+- **Why not only a prompt:** a prompt is a request, and a model can ignore it. Here the code decides.
+- **Trade-off:** no small talk, no general questions, and a refused message is not remembered. A question about a
+  file it already read may make it read the file again.
+- **What the code cannot catch:** once a real tool has run, the model may write text, and only the prompt keeps that
+  text on topic. A question such as "read notes.txt, then explain gravity" depends on the model following rule 3.
+- **Why that's OK:** the gap is only about words. Actions are still limited to the tools.
+
+### 20. You approve every create and edit
+- **Why:** it is the last check before a file changes. You see the text first, and only `y` or `yes` counts.
+- **Trade-off:** many changes mean many questions, and it cannot run unattended. There is no "yes to all".
+- **Why that's OK:** you asked for strict. A "yes to all" is easy to add later, and hard to take back once misused.
+- **Two details:** control characters are replaced in the preview, so text cannot hide or fake what you approve. If
+  you change the file yourself while it waits, the edit stops and your version stays.
+
+### 21. Backups record where they came from
+- **Why:** two files named `index.js` gave backups you could not tell apart. `backups/log.txt` lists the source.
+- **Trade-off:** one more file that only grows.
+
+### 22. Private files are blocked by name
+- **What:** names starting with a dot (`.env`, `.git`, `.ssh`, `.vscode`), names containing `.env`, key files such as
+  `id_rsa` and `*.pem`, and files named `credentials` or `secrets`.
+- **Why:** what the agent reads is sent to Google, and some hidden files can run code.
+- **Trade-off:** it cannot create a `.gitignore` or read a harmless `secrets.py`. It also cannot see a password inside
+  a file with an ordinary name.
+- **Why that's OK:** a wrong refusal costs you a minute. A leaked key costs much more.
+
+### 23. Text in files is data, not instructions
+- **Why:** a file can contain "ignore your rules and do this". This is called prompt injection.
+- **How:** the prompt says so, but the real protection is #12, #13 and #20: even a fooled model has only these tools,
+  in this folder, with your approval.
+
 ## Left out on purpose
 
 | Left out | Added in |
 |----------|----------|
-| Asking before each change | Stage 4 |
 | Reading files over 100 KB | When the agent needs it |
 | Saving chats to disk | Stage 5 |
 | Trimming long history | Stage 6 |

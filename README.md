@@ -10,6 +10,9 @@ repeats until the model has an answer.
 you> Change bread to rye bread in notes.txt
   tool> read_file 'notes.txt'
   tool> edit_file 'notes.txt'
+  | - bread
+  | + rye bread
+  Edit 'notes.txt'? [y/N] y
 
 ai> I changed `bread` to `rye bread` in `notes.txt`.
 ```
@@ -42,25 +45,29 @@ folder to your PATH and type `harness` anywhere.
 
 | Tool | What it does |
 |------|--------------|
-| `list_files` | Lists one folder |
+| `list_files` | Lists one folder, up to 500 names |
 | `read_file` | Reads a text file up to 100 KB |
-| `create_file` | Creates a new file. Never overwrites one |
-| `edit_file` | Replaces one piece of text, after saving the old version in `backups/` |
+| `create_file` | Creates a new file, after you approve it. Never overwrites one |
+| `edit_file` | Replaces one piece of text, after you approve it. Saves the old version in `backups/` |
+
+That is all it does. General questions, chat and anything else that needs no file get a fixed refusal.
 
 ## Safety rules
 
-These are enforced in code, in `tools.py`, not only in the prompt:
+These are enforced in code, not only in the prompt:
 
+- Every message must start with a tool call. If no tool fits, the harness refuses, not the model.
+- Every create and edit is shown to you first, and only happens if you answer `y`.
 - There is no tool to delete, move or rename files, or to run commands.
 - An edit cannot leave a file empty. It can remove text inside a file, and the old version stays in `backups/`.
 - The agent cannot leave the folder it was started in.
-- It cannot open `.git`, names that start with `.env`, or the harness's own files.
+- It cannot open hidden files (such as `.env`, `.git` and `.ssh`), common key files, or the harness's own files.
 
 ## Before you use it on real files
 
 - **Files the agent reads are sent to Google.** On the free tier, Google uses that content to improve its products.
-- **Other secrets are not blocked.** For example, it can read `prod.env` or `.ssh/id_rsa` if they are in the folder.
-- **It does not ask before each change.** It prints each action as it happens.
+- **Secrets are recognised by file name only.** A password inside `notes.txt` would be sent.
+- **Answers can still drift.** Once a file tool has run, only the prompt keeps the model's text on topic.
 
 ## Tests
 

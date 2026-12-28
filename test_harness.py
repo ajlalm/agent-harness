@@ -1,42 +1,70 @@
-"""Runs without a key or network: the HTTP call is faked. Run: python -m unittest -v"""
+"""Runs without a key or network: the HTTP call is faked. Run: python -m unittest -b"""
 import http.client
 import io
 import json
 import os
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
 import harness
 
 
-def reply(text, finish="STOP", **part_fields):
-    part = {"text": text, **part_fields}
-    return {"candidates": [{"content": {"role": "model", "parts": [part]}, "finishReason": finish}]}
+def answer(*parts, finish="STOP"):
+    data = {"candidates": [{"content": {"role": "model", "parts": list(parts)}, "finishReason": finish}]}
+    return io.BytesIO(json.dumps(data).encode())
 
 
-@patch.dict("os.environ", {"GEMINI_API_KEY": "fake"})
+def text(words):
+    return {"text": words}
+
+
+def call(name, **fields):
+    return {"functionCall": {"name": name, "args": {}}, **fields}
+
+
+def sent(urlopen, index=-1):
+    return json.loads(urlopen.call_args_list[index].args[0].data)
+
+
+@patch.dict("os.environ", {"GEMINI_API_KEY": "fake\n"})
 @patch("urllib.request.urlopen")
 class HarnessTest(unittest.TestCase):
     def test_second_turn_resends_everything_unedited(self, urlopen):
-        urlopen.side_effect = [
-            io.BytesIO(json.dumps(reply("Hi Sam", thoughtSignature="abc")).encode()),
-            io.BytesIO(json.dumps(reply("Sam")).encode()),
-        ]
+        asks = call("no_such_tool", thoughtSignature="abc")
+        urlopen.side_effect = [answer(asks), answer(text("one")), answer(asks), answer(text("two"))]
         history = []
-        harness.run_turn(history, "I am Sam")
-        text, _ = harness.run_turn(history, "Who am I?")
+        harness.run_turn(history, "first")
+        reply, _ = harness.run_turn(history, "second")
 
-        self.assertEqual(text, "Sam")
-        sent = json.loads(urlopen.call_args.args[0].data)["contents"]
-        self.assertEqual([message["role"] for message in sent], ["user", "model", "user"])
-        self.assertEqual(sent[1]["parts"][0], {"text": "Hi Sam", "thoughtSignature": "abc"})
+        self.assertEqual(reply, "two")
+        contents = sent(urlopen)["contents"]
+        self.assertEqual([message["role"] for message in contents], ["user", "model", "user", "model"] + ["user", "model", "user"])
+        self.assertEqual(contents[1]["parts"], [asks])
+
+    def test_first_step_must_use_a_tool(self, urlopen):
+        urlopen.side_effect = [answer(call("no_such_tool")), answer(text("done"))]
+        harness.run_turn([], "hello")
+        modes = [sent(urlopen, i)["toolConfig"]["functionCallingConfig"]["mode"] for i in (0, 1)]
+        self.assertEqual(modes, ["ANY", "AUTO"])
+
+    def test_out_of_scope_never_shows_the_models_words(self, urlopen):
+        for parts in ([call("out_of_scope")], [text("Paris"), call("out_of_scope")], [text("Paris")]):
+            urlopen.side_effect = [answer(*parts)]
+            history = []
+            reply, _ = harness.run_turn(history, "What is the capital of France?")
+            self.assertEqual((reply, history), (harness.REFUSAL, []))
+
+    def test_partly_out_of_scope_still_does_the_rest(self, urlopen):
+        urlopen.side_effect = [answer(call("no_such_tool"), call("out_of_scope")), answer(text("Did one part"))]
+        self.assertEqual(harness.run_turn([], "two things")[0], "Did one part")
 
     def test_failed_turn_leaves_history_unchanged(self, urlopen):
-        blocked = {"promptFeedback": {"blockReason": "SAFETY"}}
-        for bad in (blocked, reply("half an ans", finish="MAX_TOKENS")):
-            urlopen.side_effect = [io.BytesIO(json.dumps(bad).encode())]
+        blocked = io.BytesIO(json.dumps({"promptFeedback": {"blockReason": "SAFETY"}}).encode())
+        for bad in (blocked, answer(text("half an ans"), finish="MAX_TOKENS")):
+            urlopen.side_effect = [bad]
             history = []
             with self.assertRaises(RuntimeError):
                 harness.run_turn(history, "hello")
@@ -48,25 +76,29 @@ class HarnessTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Could not reach Gemini"):
                 harness.run_turn([], "hello")
 
-    def test_tool_result_goes_back_to_the_model(self, urlopen):
-        call = {"functionCall": {"name": "no_such_tool", "args": {}, "id": "7"}, "thoughtSignature": "abc"}
-        asks = {"candidates": [{"content": {"role": "model", "parts": [call]}, "finishReason": "STOP"}]}
-        urlopen.side_effect = [io.BytesIO(json.dumps(data).encode()) for data in (asks, reply("Sorry"))]
-        history = []
-        text, _ = harness.run_turn(history, "hello")
+    def test_googles_error_message_is_shown(self, urlopen):
+        urlopen.side_effect = urllib.error.HTTPError("url", 503, "Unavailable", {}, io.BytesIO(b"high demand"))
+        with self.assertRaisesRegex(RuntimeError, "HTTP 503: high demand"):
+            harness.run_turn([], "hello")
 
-        self.assertEqual(text, "Sorry")
-        sent = json.loads(urlopen.call_args.args[0].data)["contents"]
-        self.assertEqual(sent[1]["parts"], [call])
-        result = sent[2]["parts"][0]["functionResponse"]
-        self.assertEqual((sent[2]["role"], result["name"], result["id"]), ("user", "no_such_tool", "7"))
+    def test_line_break_after_the_key_is_removed(self, urlopen):
+        urlopen.side_effect = [answer(call("out_of_scope"))]
+        harness.run_turn([], "hello")
+        self.assertEqual(urlopen.call_args.args[0].get_header("X-goog-api-key"), "fake")
+
+    def test_tool_result_goes_back_to_the_model(self, urlopen):
+        asks = {"functionCall": {"name": "no_such_tool", "args": {}, "id": "7"}}
+        urlopen.side_effect = [answer(asks), answer(text("Sorry"))]
+        history = []
+        self.assertEqual(harness.run_turn(history, "hello")[0], "Sorry")
+        message = sent(urlopen)["contents"][2]
+        result = message["parts"][0]["functionResponse"]
+        self.assertEqual((message["role"], result["name"], result["id"]), ("user", "no_such_tool", "7"))
         self.assertIn("error", result["response"])
         self.assertEqual(len(history), 4)
 
     def test_endless_tool_calls_are_stopped(self, urlopen):
-        call = {"functionCall": {"name": "no_such_tool"}}
-        asks = {"candidates": [{"content": {"role": "model", "parts": [call]}, "finishReason": "STOP"}]}
-        urlopen.side_effect = lambda *args, **kwargs: io.BytesIO(json.dumps(asks).encode())
+        urlopen.side_effect = lambda *args, **kwargs: answer(call("no_such_tool"))
         history = []
         with self.assertRaisesRegex(RuntimeError, "Stopped after"):
             harness.run_turn(history, "hello")
