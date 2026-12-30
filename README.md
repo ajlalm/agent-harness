@@ -1,14 +1,17 @@
 # Laptop Detective
 
-A small AI agent that finds out why your Windows laptop is slow, by checking one clue at a time. It runs on a harness
+A small team of AI agents that finds out why your Windows laptop is slow. An **orchestrator** asks five
+**specialists** (memory, CPU, storage, GPU and system), one at a time, and then gives you an answer. It runs on a harness
 written from scratch in plain Python, to learn how agents work. It uses Google's Gemini models and no agent framework.
 
 ```
 you> Why is my laptop slow?
-  tool> check_memory {}
+  orchestrator> ask_agent {"agent": "memory", "question": "How full is the RAM and which programs are using it?"}
+  memory> check_memory {}
   clue> {"total_gb": 8.0, "used_gb": 7.7, "free_gb": 0.3, "used_percent": 95.8}
-  tool> list_top_programs {"sort_by": "ram"}
-  clue> {"sorted_by": "ram", "programs": [{"name": "brave.exe", "copies": 41, "ram_mb": 5494, ...
+  memory> list_top_programs {"sort_by": "ram"}
+  memory says> Yes, there is a problem with RAM usage, which is at 95.8% ...
+  orchestrator> ask_agent {"agent": "cpu", ...
 
 ai> Likely cause: High memory (RAM) usage ...
 ```
@@ -27,26 +30,27 @@ You need Windows, Python 3.9 or newer (tested with 3.10 on Windows 11) and a Gem
 
 To type `harness` anywhere, add the repository folder to your PATH.
 
-## What the agent can do
+## The team
 
-| Tool | What it does |
-|------|--------------|
-| `check_memory` | Total, used and free RAM |
-| `check_cpu` | CPU usage over 3 seconds |
-| `check_disk` | Used and free space per drive |
-| `list_top_programs` | Top 10 programs by RAM or CPU |
-| `find_large_folders` | Biggest folders inside a path. Stops after 30 seconds |
-| `check_uptime` | Time since the last restart |
-| `manage_files` | Lists, reads, creates, updates and deletes text files, only in `playground/` |
+| Agent | What it does | Its tools |
+|-------|--------------|-----------|
+| orchestrator | Talks to you, decides who to ask, gives the answer | `ask_agent`, `manage_files` |
+| memory | How full the RAM is, and who uses it | `check_memory`, `list_top_programs` |
+| cpu | How busy the processor is, and why | `check_cpu`, `list_top_programs` |
+| storage | How full the drives are, and which folders are big | `check_disk`, `find_large_folders` |
+| gpu | How busy the graphics chip is, and who uses it | `check_gpu` |
+| system | Time since the last restart | `check_uptime` |
 
-It uses one tool per step and at most 10 steps. The answer gives a likely cause, the evidence, what you can do, and how
-sure it is. Each report is saved in `playground/reports/`.
+The orchestrator has at most 10 steps, and each specialist at most 4. The answer gives a likely cause, the evidence, what
+you can do, and how sure it is. Each report is saved in `playground/reports/`. The orchestrator can also list, read,
+create, update and delete text files, only in `playground/`.
 
 ## Safety rules
 
 These are enforced in code, not only in the prompt:
 
-- The six checks only read. No tool can stop a program or change a setting.
+- The seven checks only read. No tool can stop a program or change a setting.
+- Each agent can use only its own tools. The specialists cannot touch files.
 - Files can change only inside `playground/`. Paths with `..` and links that lead outside are refused.
 - Every create, update and delete is shown to you first, and only happens if you answer `y`.
 - Updated and deleted files are first copied to `backups/`.
@@ -57,7 +61,8 @@ These are enforced in code, not only in the prompt:
 - **Results are sent to Google.** This includes the names of your running programs and folders, and any file it reads.
   On the free tier, Google uses that content to improve its products.
 - **It sees only this moment.** If the laptop is not slow right now, expect a "weak evidence" answer.
-- **The free tier allows few requests per minute.** If you see HTTP 429, wait a minute.
+- **The free tier allows few requests per minute.** A full investigation takes about 1 to 2 minutes. If you see
+  `waiting>`, it continues by itself.
 - **The model can be wrong.** Check its advice before you follow it.
 
 ## Tests

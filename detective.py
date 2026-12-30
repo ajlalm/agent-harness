@@ -1,6 +1,9 @@
 """Read-only checks for the Laptop Detective. Nothing here stops programs, changes settings or writes files."""
+import json
 import os
+import re
 import stat
+import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
@@ -11,6 +14,17 @@ MB, GB = 1024**2, 1024**3
 CPU_SECONDS = 3
 SCAN_SECONDS = 30
 TOP = 10
+GPU_SECONDS = 60
+# Fixed text, never built from anything the model says. It only asks Windows for numbers.
+GPU_SCRIPT = """$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+@{
+  cards = @(Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name })
+  engines = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine |
+    Where-Object { $_.UtilizationPercentage -gt 0 } | Select-Object Name, UtilizationPercentage)
+  memory = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory |
+    Select-Object DedicatedUsage, SharedUsage)
+} | ConvertTo-Json -Depth 3 -Compress"""
 
 
 def check_memory():
@@ -150,4 +164,38 @@ def check_uptime():
     return {
         "last_restart": f"{datetime.fromtimestamp(started):%Y-%m-%d %H:%M}",
         "uptime": f"{hours // 24} days {hours % 24} hours",
+    }
+
+
+def check_gpu():
+    """Show how busy the graphics chip is, its memory use, and the programs that use it most."""
+    powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    try:
+        run = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", GPU_SCRIPT],
+                             capture_output=True, encoding="utf-8", errors="replace", timeout=GPU_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"Windows did not report GPU numbers within {GPU_SECONDS} seconds.") from None
+    if run.returncode != 0:
+        raise ValueError(f"Windows could not report GPU numbers: {run.stderr.strip()[:200]}")
+    data = json.loads(run.stdout)
+
+    # A GPU has several engines (3D, video, copy). Programs share an engine, so add them up per engine.
+    engines, programs = {}, {}
+    for entry in data["engines"]:
+        match = re.match(r"pid_(\d+)_(.+_eng_\d+)_", entry["Name"])
+        if match:
+            pid, engine, percent = int(match[1]), match[2], entry["UtilizationPercentage"]
+            engines[engine] = engines.get(engine, 0) + percent
+            programs[pid] = max(programs.get(pid, 0), percent)
+    top = []
+    for pid in sorted(programs, key=programs.get, reverse=True)[:5]:
+        try:
+            top.append({"name": psutil.Process(pid).name(), "gpu_percent": programs[pid]})
+        except psutil.Error:  # it closed meanwhile
+            pass
+    return {
+        "cards": data["cards"],
+        "busiest_engine_percent": min(100, max(engines.values(), default=0)),
+        "memory_used_gb": round(sum(m["DedicatedUsage"] + m["SharedUsage"] for m in data["memory"]) / GB, 1),
+        "top_programs": top,
     }

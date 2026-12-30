@@ -5,7 +5,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import harness
 import tools
+from agents import JOBS, SPECIALISTS
 
 
 class ToolsTest(unittest.TestCase):
@@ -25,14 +27,30 @@ class ToolsTest(unittest.TestCase):
 
     def test_only_the_known_tools_exist(self):
         # If this fails you are adding a power. Check that it only reads, or stays in playground and asks first.
-        checks = {"check_memory", "check_cpu", "check_disk", "list_top_programs", "find_large_folders", "check_uptime"}
-        self.assertEqual(tools.CHECKS, checks)
-        self.assertEqual(set(tools.FUNCTIONS), checks | {"manage_files", "out_of_scope"})
+        agents = {"orchestrator": harness.ORCHESTRATOR, **SPECIALISTS}
+        self.assertEqual({name: {f.__name__ for f in agent.tools} for name, agent in agents.items()}, {
+            "orchestrator": {"out_of_scope", "ask_agent", "manage_files"},
+            "memory": {"check_memory", "list_top_programs"},
+            "cpu": {"check_cpu", "list_top_programs"},
+            "storage": {"check_disk", "find_large_folders"},
+            "gpu": {"check_gpu"},
+            "system": {"check_uptime"},
+        })
+        self.assertEqual(set(JOBS), set(SPECIALISTS))
+
+    def test_an_agent_cannot_use_another_agents_tool(self):
+        write = {"name": "manage_files", "args": {"action": "create", "path": "a.txt", "content": "x"}}
+        for agent, call in ((SPECIALISTS["memory"], write), (SPECIALISTS["memory"], {"name": "check_cpu"}),
+                            (harness.ORCHESTRATOR, {"name": "check_memory"})):
+            result = tools.run_tool(call, agent)
+            self.assertIn("has no tool named", result["functionResponse"]["response"]["error"])
+        self.assertEqual(os.listdir(), [])
 
     def test_optional_parameters_are_not_required(self):
-        required = {d["name"]: d["parameters"]["required"] for d in tools.DECLARATIONS if "parameters" in d}
+        required = {d["name"]: d["parameters"]["required"] for agent in (harness.ORCHESTRATOR, *SPECIALISTS.values())
+                    for d in tools.declare(agent.tools) if "parameters" in d}
         self.assertEqual(required, {"list_top_programs": ["sort_by"], "find_large_folders": ["path"],
-                                    "manage_files": ["action", "path"]})
+                                    "ask_agent": ["agent", "question"], "manage_files": ["action", "path"]})
 
     def test_manage_files_does_all_five_actions(self):
         tools.manage_files("create", "sub/a.txt", content="one two")
@@ -141,7 +159,7 @@ class ToolsTest(unittest.TestCase):
         create = {"action": "create"}
         for args in (None, {}, [1], {**create, "path": 5}, {**create, "path": "a.json", "content": {"a": 1}}, {"x": 1}):
             with self.subTest(args):
-                result = tools.run_tool({"name": "manage_files", "args": args})
+                result = tools.run_tool({"name": "manage_files", "args": args}, harness.ORCHESTRATOR)
                 self.assertIn("error", result["functionResponse"]["response"])
         self.assertEqual(os.listdir(), [])
 
@@ -169,7 +187,7 @@ class ToolsTest(unittest.TestCase):
 
     def test_a_failing_check_does_not_crash(self):
         with patch("psutil.virtual_memory", side_effect=RuntimeError("no counter")):
-            result = tools.run_tool({"name": "check_memory"})
+            result = tools.run_tool({"name": "check_memory"}, SPECIALISTS["memory"])
         self.assertEqual(result["functionResponse"]["response"], {"error": "no counter"})
 
 
