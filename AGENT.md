@@ -128,7 +128,7 @@ Why the harness is built the way it is. New decisions go at the bottom. If one c
 
 - **Why:** a confused model can ask for tools forever, which costs time and money.
 - **Trade-off:** a long task can be stopped too early.
-- **Why that's OK:** it is one number, `MAX_STEPS`.
+- **Why that's OK:** it is one number, now `max_steps` in each `Agent`.
 
 ### 17. Failed tools are reported to the model, not raised as crashes
 - **Why:** the model can read "file not found" and try another name. That is a large part of what makes it an agent.
@@ -199,8 +199,8 @@ Why the harness is built the way it is. New decisions go at the bottom. If one c
 ### 27. One tool per step, 10 steps, then it must answer
 - **Why:** you asked for one clue at a time. The model reads each result before it chooses the next tool.
 - **After step 10:** tools are switched off for one last call, so you get an answer instead of an error.
-- **Trade-off:** slower than running all checks at once, and it uses more requests. The free tier allows 15 per minute,
-  so two investigations in one minute can fail with HTTP 429.
+- **Trade-off:** slower than running all checks at once, and it uses more requests. The free tier allows 15 per minute.
+- **Changed by #30 and #35:** the 10 steps now belong to the orchestrator, and the harness waits at the limit.
 
 ### 28. The harness saves the report, not the model
 - **Why:** then it cannot be forgotten, and the clues are the real tool results, not the model's memory of them.
@@ -212,6 +212,52 @@ Why the harness is built the way it is. New decisions go at the bottom. If one c
 - **Trade-off:** sizes on `C:\` are often too low. Asking about one folder, such as `C:\Users`, is more exact.
 - **Skipped:** links, so nothing counts twice, and cloud-only files, which take no space on the laptop.
 
+## Orchestrator and subagents
+
+### 30. An orchestrator that asks five specialists
+- **Why:** you asked for it. Each agent has a small job, short instructions and few tools, so it is easier to understand
+  and to change one without breaking the others.
+- **Trade-off:** a full investigation needs about 18 requests, where one agent needed about 6. It is also slower: about
+  1 to 2 minutes.
+- **Why that's OK:** the goal is to learn how a team of agents works. Be honest about it, though: for a problem this
+  small, one agent was enough. Teams pay off when one agent has too many tools or too much to read.
+
+### 31. A subagent is a tool that runs the same loop
+- **Why:** `ask_agent` calls `run_turn` again with another `Agent`. There is no second loop to write, test or fix.
+- **Other choice:** a program or thread for each agent. That is more code, and they would share one request limit anyway.
+- **Trade-off:** the specialists work one after another. This also keeps your rule of one clue at a time.
+
+### 32. Each specialist has only its own tools
+- **Why:** names of programs and folders come from outside and could contain a trick. The agents that read them have no
+  file tool, so a trick has nothing to use. `run_tool` checks this in code, not only in the prompt.
+- **Trade-off:** `list_top_programs` belongs to two specialists, and may run twice.
+
+### 33. Specialists start with an empty memory
+- **Why:** they see only the question, so they stay on their job and use few tokens.
+- **Trade-off:** they cannot know what you said before. The orchestrator must put everything needed in the question.
+
+### 34. A specialist returns its summary and its clues
+- **Why:** a summary alone can contain a wrong number, and nobody would notice. With the clues, the orchestrator and your
+  report have the real numbers. A specialist that checked nothing counts as failed.
+- **Trade-off:** more tokens for the orchestrator.
+
+### 35. The harness waits when Google's free limit is reached
+- **Why:** 18 requests do not fit in the free limit of 15 per minute. Without waiting, many investigations would fail in
+  the middle. Google says how long to wait, and we do that. The same happens when Google is overloaded.
+- **Limits:** at most 5 tries, and never longer than 90 seconds for one wait. A limit for the whole day is an error at
+  once, because waiting a minute does not help.
+- **Trade-off:** the chat can stand still for up to a minute. A `waiting>` line tells you why, and Ctrl+C cancels.
+
+### 36. GPU numbers come from Windows, through PowerShell
+- **Why:** `psutil` cannot read the GPU. Windows has the numbers for Intel, AMD and NVIDIA, with nothing to install.
+- **How it stays safe:** the command is a fixed text that only reads. Nothing from the model is ever put into it.
+- **Trade-off:** it takes about 2 seconds, sometimes more, and stops after 60. It also cannot read the temperature.
+
+### 37. "Not found" is a correct answer
+- **Why:** in a first live test, the orchestrator blamed RAM at 81%, although the memory specialist had said that it was
+  fine. Now, if no specialist finds a problem, it must say "not found" and "weak".
+- **Trade-off:** several small problems together may be missed. The answer still names the area closest to its limit.
+
 ## Left out on purpose
 
 | Left out | Added in |
@@ -219,5 +265,7 @@ Why the harness is built the way it is. New decisions go at the bottom. If one c
 | Reading files over 100 KB | When the agent needs it |
 | Saving chats to disk | Stage 5 |
 | Trimming long history | Stage 6 |
-| Retries | Stage 7 |
+| Specialists that work at the same time | If the wait becomes a problem, and with a paid key |
+| Different models for different agents | Stage 8, when tests can show that it helps |
+| Limits on tokens | Stage 7 |
 | Streaming replies word by word | Stage 9, if wanted |

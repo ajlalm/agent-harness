@@ -1,9 +1,7 @@
-"""Everything the agent can do. Files change only inside playground/, only if you agree, and never without a backup."""
+"""The file tool, and the code that runs any tool. Files change only in playground/, if you agree, after a backup."""
 import json
 from datetime import datetime
 from pathlib import Path
-
-import detective
 
 HOME = Path(__file__).resolve().parent
 PLAYGROUND = HOME / "playground"
@@ -162,38 +160,30 @@ def manage_files(action, path, content="", old_text="", new_text=""):
     raise ValueError("action must be list, read, create, update or delete.")
 
 
-# Each tool with its parameters. The model reads these texts and the docstrings to decide what to call.
-TOOLS = {
-    out_of_scope: {},
-    detective.check_memory: {},
-    detective.check_cpu: {},
-    detective.check_disk: {},
-    detective.list_top_programs: {"sort_by": "ram or cpu."},
-    detective.find_large_folders: {"path": r"Full path of a folder, such as C:\ or C:\Users. Use ~ for the user's own folder."},
-    detective.check_uptime: {},
-    manage_files: {
-        "action": "list, read, create, update or delete.",
-        "path": "File or folder, relative to playground. Use . for playground itself.",
-        "content": "Only for create: full text of the new file.",
-        "old_text": "Only for update: exact text to replace, with enough around it to be unique.",
-        "new_text": "Only for update: text to put in its place.",
-    },
+MANAGE_FILES = {
+    "action": "list, read, create, update or delete.",
+    "path": "File or folder, relative to playground. Use . for playground itself.",
+    "content": "Only for create: full text of the new file.",
+    "old_text": "Only for update: exact text to replace, with enough around it to be unique.",
+    "new_text": "Only for update: text to put in its place.",
 }
-FUNCTIONS = {function.__name__: function for function in TOOLS}
-CHECKS = {name for name, function in FUNCTIONS.items() if function.__module__ == "detective"}
-DECLARATIONS = [
-    {
-        "name": function.__name__,
-        "description": function.__doc__,
-        **({"parameters": {
-            "type": "OBJECT",
-            "properties": {name: {"type": "STRING", "description": text} for name, text in parameters.items()},
-            # A parameter with a default value in the function is optional.
-            "required": list(parameters)[: len(parameters) - len(function.__defaults__ or ())],
-        }} if parameters else {}),
-    }
-    for function, parameters in TOOLS.items()
-]
+
+
+def declare(tools):
+    """Describe an agent's tools in Gemini's format. The model reads these texts and the docstrings."""
+    return [
+        {
+            "name": function.__name__,
+            "description": function.__doc__,
+            **({"parameters": {
+                "type": "OBJECT",
+                "properties": {name: {"type": "STRING", "description": text} for name, text in parameters.items()},
+                # A parameter with a default value in the function is optional.
+                "required": list(parameters)[: len(parameters) - len(function.__defaults__ or ())],
+            }} if parameters else {}),
+        }
+        for function, parameters in tools.items()
+    ]
 
 
 def respond(call, result):
@@ -204,15 +194,16 @@ def respond(call, result):
     return {"functionResponse": response}
 
 
-def run_tool(call):
-    """Run one functionCall from the model. Return the functionResponse part to send back."""
+def run_tool(call, agent):
+    """Run one functionCall, but only if this agent has that tool. Return the functionResponse part to send back."""
     name, args = call["name"], call.get("args") or {}
-    print(f"  tool> {printable(name)} {printable(json.dumps(args, ensure_ascii=False))[:MAX_SHOWN]}")
+    print(f"  {agent.name}> {printable(name)} {printable(json.dumps(args, ensure_ascii=False))[:MAX_SHOWN]}")
     try:
-        if name not in FUNCTIONS:
-            raise ValueError(f"There is no tool named {name}.")
-        result = {"result": FUNCTIONS[name](**args)}
-        if name in CHECKS:
+        function = next((f for f in agent.tools if f.__name__ == name), None)
+        if function is None:
+            raise ValueError(f"The {agent.name} agent has no tool named {name}.")
+        result = {"result": function(**args)}
+        if function.__module__ == "detective":
             print(f"  clue> {printable(json.dumps(result['result'], ensure_ascii=False))[:MAX_SHOWN]}")
     except Exception as error:  # no tool may crash the chat: the model reads the error and can try again
         print(f"  refused or failed> {printable(str(error))}")
