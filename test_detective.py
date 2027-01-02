@@ -1,5 +1,7 @@
 """Checks the detective tools with known values, so the results can be compared. Run: python -m unittest -b"""
+import json
 import os
+import subprocess
 import tempfile
 import time
 import unittest
@@ -73,6 +75,27 @@ class DetectiveTest(unittest.TestCase):
             for bad in (str(root / "missing"), str(root / "here/own"), "here", "C:", "//server/share", ""):
                 with self.subTest(bad), self.assertRaises(ValueError):
                     detective.find_large_folders(bad)
+
+    def test_check_gpu_adds_programs_per_engine(self):
+        def engine(pid, number, percent):
+            return {"Name": f"pid_{pid}_luid_0x0_0x1_phys_0_eng_{number}_engtype_3D", "UtilizationPercentage": percent}
+
+        data = {"cards": ["Test GPU"], "memory": [{"DedicatedUsage": detective.GB, "SharedUsage": detective.GB}],
+                "engines": [engine(1, 0, 50), engine(2, 0, 40), engine(1, 3, 20)]}
+        done = SimpleNamespace(returncode=0, stdout=json.dumps(data), stderr="")
+        names = {1: "game.exe", 2: "video.exe"}
+        with patch("subprocess.run", return_value=done), \
+                patch("psutil.Process", side_effect=lambda pid: SimpleNamespace(name=lambda: names[pid])):
+            result = detective.check_gpu()
+        self.assertEqual((result["busiest_engine_percent"], result["memory_used_gb"]), (90, 2.0))
+        self.assertEqual(result["top_programs"], [{"name": "game.exe", "gpu_percent": 50},
+                                                  {"name": "video.exe", "gpu_percent": 40}])
+
+    def test_check_gpu_reports_failure(self):
+        failed = SimpleNamespace(returncode=1, stdout="", stderr="Invalid class")
+        for outcome, words in (([failed], "Invalid class"), (subprocess.TimeoutExpired("x", 60), "within 60 seconds")):
+            with patch("subprocess.run", side_effect=outcome), self.assertRaisesRegex(ValueError, words):
+                detective.check_gpu()
 
     def test_check_uptime(self):
         with patch("psutil.boot_time", return_value=time.time() - (9 * 24 + 5) * 3600 - 60):
