@@ -1,15 +1,16 @@
 # How the code flows
 
-Describes the code as it is now: **Laptop Detective, an agent that finds out why your laptop is slow**. Updated at
-every stage.
+Describes the code as it is now: **Laptop Detective, a team of agents that finds out why your laptop is slow**. Updated
+at every stage.
 
 ## The files
 
 | File | Job |
 |------|-----|
-| `harness.py` | Talks to you and to Gemini, runs the loop, and saves the reports |
-| `detective.py` | The six checks. They only read, and never change anything |
-| `tools.py` | The list of all tools, the file tool, and the safety rules |
+| `harness.py` | Talks to you and to Gemini, holds the orchestrator, runs the loop, and saves the reports |
+| `agents.py` | The five specialists: their instructions, and which tools each one has |
+| `detective.py` | The seven checks. They only read, and never change anything |
+| `tools.py` | The file tool, the safety rules, and the code that runs any tool |
 | `harness.cmd` | Starts `harness.py` when you type `harness` |
 | `requirements.txt` | The one package we need: `psutil`, which reads RAM, CPU and disk numbers |
 | `playground/` | The only folder where the agent may create, change or delete files |
@@ -25,45 +26,82 @@ every stage.
 2. Makes sure `playground/` exists.
 3. Waits for you to type a question, such as "Why is my laptop slow?"
 
+## The team
+
+You talk only to the **orchestrator**. It is the boss: it cannot measure anything, it can only ask its team. A
+**specialist** (also called a subagent) checks one area and reports back.
+
+```
+                          you
+                           |
+                      orchestrator              tools: ask_agent, manage_files, out_of_scope
+                           |
+     +----------+----------+----------+----------+
+     |          |          |          |          |
+  memory       cpu      storage      gpu      system
+```
+
+| Agent | Its tools | Most steps |
+|-------|-----------|------------|
+| orchestrator | `ask_agent`, `manage_files`, `out_of_scope` | 10 |
+| memory | `check_memory`, `list_top_programs` | 4 |
+| cpu | `check_cpu`, `list_top_programs` | 4 |
+| storage | `check_disk`, `find_large_folders` | 4 |
+| gpu | `check_gpu` | 4 |
+| system | `check_uptime` | 4 |
+
+An agent here is not a separate program. It is only three things: **instructions, a list of tools, and a step limit**
+(the `Agent` class in `agents.py`). All six agents use the same model and the same loop.
+
 ## The path of one message
 
 ```
-main()                         reads what you type
+main()                              reads what you type
   |
   v
-run_turn(history, text)        starts a turn with your message
+run_turn(history, text, ORCHESTRATOR)
   |
   v
-call_model(history + turn) <--------------------+   sends everything, plus the list of tools
-  |                                             |
-  v                                             |
-First step, and no real tool asked for?         |
-  |            |                                |
-  no           yes --> fixed refusal, stop      |
-  |                                             |
-  v                                             |
-Did the model ask for a tool?                   |
-  |            |                                |
-  no           yes                              |
-  |            v                                |
-  |        run_tool(call)      only ONE per step|
-  |            |  a check reads the laptop, or  |
-  |            |  manage_files works on a file: |
-  |            |    safe_path() checks the path |
-  |            |    approve() asks you          |
-  |            +-- result added to the turn ----+
+call_model(history + turn) <---------------------------+  sends everything, plus THIS agent's tools
+  |                                                    |
+  v                                                    |
+First step, and no real tool asked for?                |
+  |            |                                       |
+  no           yes --> fixed refusal, stop             |
+  |                                                    |
+  v                                                    |
+Did the model ask for a tool?                          |
+  |            |                                       |
+  no           yes                                     |
+  |            v                                       |
+  |        run_tool(call, agent)    only ONE per step  |
+  |            |                                       |
+  |            +-- manage_files: safe_path() checks the path, approve() asks you
+  |            |                                       |
+  |            +-- ask_agent("memory", "How full is the RAM?")
+  |            |      |                                |
+  |            |      v                                |
+  |            |   run_turn([], question, memory)      |  the SAME loop, one level deeper,
+  |            |      |  check_memory, then            |  with an empty history
+  |            |      |  list_top_programs, then an answer
+  |            |      v                                |
+  |            |   summary + clues                     |
+  |            |                                       |
+  |            +-- result added to the turn -----------+
   v
 the whole turn is added to history
   |
   v
-main()                         prints the answer
+main()                              prints the answer
   |
   v
-save_report()                  saves the answer and the clues, if anything was checked
+save_report()                       saves the answer and what each specialist found
 ```
 
-The agent gets at most `MAX_STEPS` (10) tool steps per message. After step 10 it may not use tools any more and must
-answer with what it knows.
+The important trick: `ask_agent` is an ordinary tool, and inside it calls `run_turn` again. So a subagent is just
+**a tool that contains another agent**.
+
+When an agent has used all its steps, it may not use tools any more and must answer with what it knows.
 
 ## What each tool does
 
@@ -74,45 +112,61 @@ answer with what it knows.
 | `check_disk` | Used and free space on each drive | No |
 | `list_top_programs` | The 10 programs that use the most RAM or CPU. 42 copies of `brave.exe` count as one | No |
 | `find_large_folders` | The 10 biggest folders inside a folder. Stops after 30 seconds and says if it is not finished | No |
+| `check_gpu` | How busy the graphics chip is, its memory use, and the 5 programs that use it most | No |
 | `check_uptime` | Time since the last restart. On Windows, "Shut down" often does not count, but "Restart" does | No |
+| `ask_agent` | What one specialist found: its summary, and the clues (raw numbers) behind it | No |
 | `manage_files` | Lists, reads, creates, updates or deletes text files in `playground/` | Only after you say `y` |
-| `out_of_scope` | Nothing. The agent calls it when no other tool fits | No |
+| `out_of_scope` | Nothing. The orchestrator calls it when no other tool fits | No |
 
 ## One full example
 
-This is a real run. Your numbers will be different.
+This is a real run on a healthy laptop. Your numbers will be different.
 
 **You ask:** `Why is my laptop slow?`
 
-| Step | The agent picks | The clue it gets | What the clue means |
-|------|-----------------|------------------|---------------------|
-| 1 | `check_memory` | 60.1% of 23.8 GB used | Enough RAM is free |
-| 2 | `check_cpu` | 8.2% on average, busiest core 12.3% | The processor is almost resting |
-| 3 | `check_disk` | `C:` is 83% full, 40.2 GB free | Getting full, but not a problem yet |
-| 4 | `check_uptime` | 2 days and 1 hour | Restarted not long ago |
-| 5 | `list_top_programs` by RAM | `brave.exe` uses 5,540 MB, `Code.exe` 2,991 MB | Big, but there is still free RAM |
-| 6 | No tool. It answers | | |
+| Step | The orchestrator asks | The specialist checks | It reports back |
+|------|-----------------------|-----------------------|-----------------|
+| 1 | cpu | `check_cpu`, `list_top_programs` | 51.2% on average. No problem |
+| 2 | memory | `check_memory`, `list_top_programs` | 78% used, below the 85% limit. No problem |
+| 3 | storage | `check_disk` | `C:` has 42.5 GB free. No problem |
+| 4 | gpu | `check_gpu` | 16% busy. No problem |
+| 5 | system | `check_uptime` | 4 days since the last restart. No problem |
+| 6 | Nobody. It answers | | |
+
+The order can change, because the orchestrator decides who to ask next.
 
 **The final answer** (shortened):
 
 ```
-Likely cause:       I did not find the cause of the slow performance.
-Evidence:           RAM 60.1%, CPU 8.2%, C: 83% used, 2 days since the last restart
-What you can do:    Close browser tabs you do not need. Check again while the laptop feels slow.
-How sure I am:      Weak, because all numbers are well below the usual problem levels.
+Likely cause:       not found
+Evidence:           CPU 51.2%, RAM 78%, C: 82% full, GPU 16%, 4 days since the last restart
+What you can do:    Close browser tabs you do not use. Restart the laptop.
+How sure I am:      Weak, because no specialist found a problem. Memory is closest to its limit.
 ```
 
-**The report** is saved as `playground/reports/2026-12-28-034915.md`, with your question, the answer and every clue.
+**The report** is saved in `playground/reports/`, with your question, the answer, and every specialist's summary and
+clues.
 
-Why "weak" is a good answer: the laptop was not slow at that moment, so there was nothing to find. A detective who
-always names someone is a bad detective. **Ask while the laptop is slow** to get useful clues.
+Why "not found" is a good answer: a detective who always names someone is a bad detective. **Ask while the laptop is
+slow** to get useful clues.
+
+### How to read the screen
+
+```
+  orchestrator> ask_agent {"agent": "memory", ...}     the orchestrator uses a tool
+  memory> check_memory {}                              the memory specialist uses a tool
+  clue> {"used_percent": 78.0, ...}                    the raw result
+  memory says> There is no problem ...                 the specialist's summary
+  waiting> ... Trying again in 20 seconds.             Google's free limit was reached. It goes on by itself
+```
 
 ## The guard rails, in order
 
 1. **Scope:** the first model call uses mode `ANY`, which forces a tool call. If the only tool is `out_of_scope`,
    `run_turn` returns the fixed `REFUSAL`. Later calls use mode `AUTO`, so the model can write its answer. The call
-   after step 10 uses mode `NONE`, which forbids tools.
-2. **Tools:** `run_tool` runs only functions listed in `TOOLS`. No tool can stop a program or change a setting.
+   after the last step uses mode `NONE`, which forbids tools.
+2. **Tools:** `run_tool` runs only the tools of the agent that asks. The memory specialist cannot touch files, even if it
+   tries. No tool of any agent can stop a program or change a setting.
 3. **One clue at a time:** if the model asks for several tools at once, only the first one runs.
 4. **Path:** `safe_path` follows `..` and links to the real place, then refuses anything outside `playground/`. It also
    refuses private files.
@@ -129,9 +183,14 @@ what happens.
 | `main` | Setup, keyboard and screen | No |
 | `load_env` | Reads `.env` | No |
 | `run_turn` | The agent loop. Adds to `history` only when the turn succeeds | Through tools |
-| `call_model` | One request to Gemini. The only network code | No |
+| `call_model` | One request to Gemini, tried again if Google is busy. The only network code | No |
+| `retry_delay` | Decides if waiting helps, and how long | No |
+| `ask_agent` | Runs one specialist, and returns its summary and clues | No |
+| `tool_results` | Picks the tool results out of a turn | No |
+| `specialist` | Builds one specialist. In `agents.py` | No |
 | `save_report` | Writes the report | Yes, always a new file |
-| `run_tool` | Finds and runs the requested tool, and turns errors into messages for the model | Through tools |
+| `declare` | Describes an agent's tools to Gemini | No |
+| `run_tool` | Runs the tool if this agent has it, and turns errors into messages for the model | Through tools |
 | `respond` | Packs a result in the format Gemini expects | No |
 | `manage_files` | Sends each action to one of the file functions below | Through them |
 | `list_files`, `read_file` | Look | No |
@@ -146,13 +205,13 @@ what happens.
 
 ## What `history` looks like
 
-After one clue and an answer:
+The orchestrator's history, after it asked one specialist and answered:
 
 ```python
 [
     {"role": "user",  "parts": [{"text": "Is my RAM full?"}]},
-    {"role": "model", "parts": [{"functionCall": {"name": "check_memory", "args": {}}}]},
-    {"role": "user",  "parts": [{"functionResponse": {"name": "check_memory", "response": {"result": {...}}}}]},
+    {"role": "model", "parts": [{"functionCall": {"name": "ask_agent", "args": {"agent": "memory", ...}}}]},
+    {"role": "user",  "parts": [{"functionResponse": {"name": "ask_agent", "response": {"result": {...}}}}]},
     {"role": "model", "parts": [{"text": "No, 60% is used."}]},
 ]
 ```
@@ -160,9 +219,12 @@ After one clue and an answer:
 The tool result has the role `user` even though you did not type it: it is information going *to* the model.
 All of this is sent again on every call, which is why the token count grows.
 
+Each specialist starts with an **empty** history and sees only the question it was asked. It does not see your chat, and
+its history is thrown away after its answer. Only the summary and the clues come back.
+
 ## How the model knows its tools
 
-`TOOLS` in `tools.py` lists each function and its parameters. `DECLARATIONS` turns that list and the functions'
+Each `Agent` has a `tools` list with its functions and their parameters. `declare` turns that list and the functions'
 docstrings into the format Gemini expects, and `call_model` sends it every time. So a docstring here is not only
 a comment. It is an instruction the model reads.
 
@@ -174,11 +236,13 @@ a comment. It is an instruction the model reads.
 | Request that no tool can do | `run_turn` | A fixed refusal, and the message is not remembered |
 | A check fails, you say no, forbidden path, bad edit | `run_tool` | `refused or failed>`, and the model is told why |
 | One drive or program cannot be read | `detective.py` | It is reported or counted, and the check goes on |
-| Too many requests (15 per minute on the free tier) | `call_model` | `error> Gemini returned HTTP 429`. Wait a minute, then ask again |
-| Bad key, server error | `call_model` | `error> Gemini returned HTTP ...` |
+| A specialist fails, or answers without a check | `run_tool` | The orchestrator is told, and goes on with the others |
+| Too many requests this minute, or Google is overloaded | `call_model` | `waiting>`, then it tries again by itself, at most 5 tries |
+| The free limit for the whole day is used up | `call_model` | `error> Gemini returned HTTP 429`. Waiting a minute does not help |
+| Bad key, other server error | `call_model` | `error> Gemini returned HTTP ...` |
 | No internet, timeout, broken reply | `call_model` | `error> Could not reach Gemini: ...` |
 | Prompt blocked, or reply cut off | `call_model` | `error> No reply...` or `error> Incomplete reply...` |
-| No answer even after step 10 | `run_turn` | `error> Stopped after 10 steps...` |
+| No answer even after the last step | `run_turn` | `error> The orchestrator agent stopped after 10 steps...` |
 | The report cannot be saved | `main` | `error> Could not save the report`. You still see the answer |
 | You press Ctrl+C during a reply | `main` | `cancelled>`, and the chat continues |
 
